@@ -20,10 +20,11 @@ const RENTAL_PRODUCTS = [
   { id: "r_short_prem", name: "Короткая: Premium", price: 1500 },
 ];
 
-const DEFAULT_YEAR_PLANS = { 2026: 7000000 };
+const DEFAULT_ANNUAL_PLAN = 7000000;
+const FIRST_PLAN_YEAR = 2026;
 const CUTOFF = "2026-03-14"; // kept for reference but not used in calculations anymore
 const PREV_YEARS = { 2025: 5776400, 2024: 4630750, 2023: 3730250 };
-const CRM_VERSION = "v47.1";
+const CRM_VERSION = "v47.2";
 
 // === ITEM DETECTION ===
 function isAppItem(it) {
@@ -119,7 +120,8 @@ const belongsToYear = (value, year) => yearDate(value)?.year === year;
 const rentalReportDate = r => r.createdDate || r.date;
 const validYearPlan = amount => Number.isSafeInteger(amount) && amount > 0;
 function dashboardYears(data, plans, currentYear) {
-  const years = new Set([currentYear, currentYear + 1, ...Object.keys(DEFAULT_YEAR_PLANS).map(Number), ...Object.keys(PREV_YEARS).map(Number)]);
+  const years = new Set([currentYear, currentYear + 1, ...Object.keys(PREV_YEARS).map(Number)]);
+  for(let y=FIRST_PLAN_YEAR;y<currentYear;y++) years.add(y);
   Object.keys(plans).forEach(k => { if (/^y[1-9]\d{3}$/.test(k) && validYearPlan(plans[k])) years.add(Number(k.slice(1))); });
   [data.sales, data.rentals, data.appBookings || [], data.appointments || []].forEach((rows,i) => rows.forEach(row => {
     const day = yearDate(i === 1 ? rentalReportDate(row) : row.date);
@@ -129,7 +131,7 @@ function dashboardYears(data, plans, currentYear) {
 }
 function annualPlanFor(plans, year) {
   const value = plans["y"+year];
-  return validYearPlan(value) ? value : DEFAULT_YEAR_PLANS[year] ?? null;
+  return validYearPlan(value) ? value : DEFAULT_ANNUAL_PLAN;
 }
 function dashboardStats(data, year, plan) {
   const sales = data.sales.filter(x=>belongsToYear(x.date,year));
