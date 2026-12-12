@@ -24,7 +24,7 @@ const DEFAULT_ANNUAL_PLAN = 7000000;
 const FIRST_PLAN_YEAR = 2026;
 const CUTOFF = "2026-03-14"; // kept for reference but not used in calculations anymore
 const PREV_YEARS = { 2025: 5776400, 2024: 4630750, 2023: 3730250 };
-const CRM_VERSION = "v47.3";
+const CRM_VERSION = "v47.2";
 
 // === ITEM DETECTION ===
 function isAppItem(it) {
@@ -572,10 +572,7 @@ function MainApp({ onLogout }){
       <button onClick={()=>setDetailDay(fmtD(new Date()))} title="Сегодня" style={{position:"fixed",bottom:88,right:24,width:56,height:56,borderRadius:"50%",background:"linear-gradient(135deg,#66ccff,#3399cc)",border:"none",color:"#000",fontSize:22,cursor:"pointer",boxShadow:"0 4px 20px rgba(102,204,255,0.3)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:200}}>📋</button>
       <button onClick={()=>openModal("choose")} style={{position:"fixed",bottom:24,right:24,width:56,height:56,borderRadius:"50%",background:"linear-gradient(135deg,#00ff87,#00cc6a)",border:"none",color:"#000",fontSize:28,fontWeight:700,cursor:"pointer",boxShadow:"0 4px 20px rgba(0,255,135,0.3)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:200}}>+</button>
 
-      <button type="button" onClick={()=>openModal("voice")} title="Добавить голосом" aria-label="Добавить голосом" style={{position:"fixed",bottom:24,right:90,width:56,height:56,borderRadius:"50%",background:"#242035",color:"#ede2ff",border:"1px solid #7656a5",fontSize:23,cursor:"pointer",zIndex:200}}>🎙</button>
       {/* MODALS */}
-      {modal?.type==="voice"&&<VoiceDraftModal products={data.products} onClose={closeModal} onOpen={(type,prefill)=>openModal(type,{prefill,voice:true})}/>}
-
       {modal?.type==="choose"&&<Modal onClose={closeModal} title="Новая запись"><div style={{display:"flex",flexWrap:"wrap",gap:12}}>
         <button onClick={()=>openModal("sale")} style={{flex:"1 1 45%",padding:"20px 16px",background:"#00ff8715",border:"1px solid #00ff8740",borderRadius:12,color:"#00ff87",fontSize:14,fontWeight:600,cursor:"pointer"}}>💰 Продажа</button>
         <button onClick={()=>openModal("rental")} style={{flex:"1 1 45%",padding:"20px 16px",background:"#00aaff15",border:"1px solid #00aaff40",borderRadius:12,color:"#00aaff",fontSize:14,fontWeight:600,cursor:"pointer"}}>📦 Аренда</button>
@@ -584,7 +581,7 @@ function MainApp({ onLogout }){
         <button onClick={()=>openModal("appointment")} style={{flex:"1 1 95%",padding:"20px 16px",background:"#66ccff15",border:"1px solid #66ccff40",borderRadius:12,color:"#66ccff",fontSize:14,fontWeight:600,cursor:"pointer"}}>📋 Запись клиента</button>
       </div></Modal>}
 
-      {modal?.type==="sale"&&<SaleForm products={data.products} stock={data.stock?.sale||{}} selDate={selDate} prefill={modal.prefill} voice={modal.voice} onClose={closeModal} onSave={s=>{
+      {modal?.type==="sale"&&<SaleForm products={data.products} stock={data.stock?.sale||{}} selDate={selDate} prefill={modal.prefill} onClose={closeModal} onSave={s=>{
         const newStock = {...(data.stock||initStock())};
         const ss = {...(newStock.sale||{})};
         if (s.items) s.items.forEach(it => { if (it.id && ss[it.id] !== undefined && ss[it.id] > 0) ss[it.id] = Math.max(0, ss[it.id] - 1); });
@@ -611,7 +608,7 @@ function MainApp({ onLogout }){
         save({...data, appBookings: [...(data.appBookings||[]), b], sales: [...data.sales, newSale]});
         closeModal();
       }} />}
-      {modal?.type==="appointment"&&<AppointmentForm selDate={modal.date||selDate} selTime={modal.time||""} prefill={modal.prefill} voice={modal.voice} appointments={data.appointments||[]} onClose={closeModal} onSave={a => { save({...data, appointments: [...(data.appointments||[]), a]}); closeModal(); }} />}
+      {modal?.type==="appointment"&&<AppointmentForm selDate={modal.date||selDate} selTime={modal.time||""} appointments={data.appointments||[]} onClose={closeModal} onSave={a => { save({...data, appointments: [...(data.appointments||[]), a]}); closeModal(); }} />}
       {modal?.type==="editAppointment"&&modal.idx!=null&&<EditAppointment a={(data.appointments||[])[modal.idx]} idx={modal.idx} data={data} save={save} onClose={closeModal} />}
       {modal?.type==="appointmentDate"&&<AppointmentForm selDate={modal.date} selTime={modal.time||""} appointments={data.appointments||[]} onClose={closeModal} onSave={a => { save({...data, appointments: [...(data.appointments||[]), a]}); closeModal(); }} />}
       {modal?.type==="bookingDate"&&<RentalForm kind="booking" selDate={modal.date} rp={data.rentalProducts} onClose={closeModal} onSave={r => { save({...data, rentals:[...data.rentals, r]}); closeModal(); }} />}
@@ -619,87 +616,6 @@ function MainApp({ onLogout }){
       {prodModal&&<ProductManager products={data.products} rp={data.rentalProducts} onClose={()=>setProdModal(false)} onSave={(p,rp)=>{save({...data,products:p,rentalProducts:rp});setProdModal(false)}}/>}
     </div>
   );
-}
-
-
-function voiceSlotAvailable(date,time,purpose,appointments){
-  const m=timeToMin(time), end=m+purposeDuration(purpose);
-  return m>=600 && m%10===0 && end<=1080 && !(appointments||[]).some(a=>{
-    if(a.date!==date || ["cancelled","notbought"].includes(a.status))return false;
-    const start=timeToMin(a.time);
-    return start>=0 && m<start+purposeDuration(a.purpose) && end>start;
-  });
-}
-function voiceDate(s,today){
-  const relative={сегодня:0,завтра:1,послезавтра:2,вчера:-1};
-  const exact=s.match(/(?<!\d)(20\d{2})-(\d{1,2})-(\d{1,2})(?!\d)/);
-  const numeric=s.match(/(?<![\d.])(\d{1,2})[./](\d{1,2})(?:[./](20\d{2}))?(?![\d.])/);
-  const word=s.match(/(?:^|[^\p{L}])(послезавтра|сегодня|завтра|вчера)(?!\p{L})/u);
-  const months=["января","февраля","марта","апреля","мая","июня","июля","августа","сентября","октября","ноября","декабря"];
-  const monthWord=s.match(new RegExp("(?:^|[^\\d])(\\d{1,2})\\s+("+months.join("|")+")(?:\\s+(20\\d{2}))?(?![\\p{L}\\d])","u"));
-  if([exact,numeric,word,monthWord].filter(Boolean).length!==1) return "";
-  if(word){const t=new Date(today.getTime());t.setDate(t.getDate()+relative[word[1]]);return fmtD(t)}
-  const [y,m,d]=exact?[+exact[1],+exact[2],+exact[3]]:numeric?[+(numeric[3]||today.getFullYear()),+numeric[2],+numeric[1]]:[+(monthWord[3]||today.getFullYear()),months.indexOf(monthWord[2])+1,+monthWord[1]];
-  const local=new Date(y,m-1,d);
-  return local.getFullYear()===y&&local.getMonth()===m-1&&local.getDate()===d?fmtD(local):"";
-}
-function voiceDraft(text,products,today=new Date()){
-  const s=text.toLocaleLowerCase("ru").replace(/ё/g,"е");
-  const head=s.replace(/^[\s.,:…!?—-]+/,"");
-  const match=head.match(/^(?:(?:добавь|создай|создать|новую|новая|новый)\s+)?(запись|продажа|продажу|запиши|продал|продала)(?!\p{L})/u);
-  if(!match || /(?:^|[^\p{L}])(?:удал[а-я]*|отмен[а-я]*|замени[а-я]*|измени[а-я]*|перенеси[а-я]*)(?!\p{L})/u.test(s))return null;
-  const type=/прод/.test(match[1])?"sale":"appointment";
-  const data={date:voiceDate(s,today)};
-  const name=text.match(/(?:^|[^\p{L}])(?:клиент(?:а)?|имя)\s*[:\-–]?\s*([\p{L}][\p{L}'’-]*(?:[ \t]+[\p{L}][\p{L}'’-]*)?)/iu);
-  if(name){data.name=name[1].split(/\s+/).filter(w=>!/^(в|на|сегодня|завтра|послезавтра|вчера|консультация|сумма|телефон|товар|цена|покупка|аренда)$/iu.test(w)).join(" ");}
-  if(type==="appointment"){
-    const tm=[...s.matchAll(/(?<!\d)(\d{1,2}):([0-5]\d)(?!\d)/g)];
-    data.time=tm.length===1&&+tm[0][1]<24?pad(+tm[0][1])+":"+tm[0][2]:"";
-    if(/консультац/.test(s))data.purpose="consultation";
-    else if(/аренд/.test(s))data.purpose="rental";
-    else if(/вопрос/.test(s))data.purpose="questions";
-  }else{
-    const price=s.match(/(?:^|[^\p{L}])(?:за|сумма|цена)\s*[:–]?\s*(\d+(?:[ \u00a0\u202f]+\d{3})*)(?:[ \t]*(тысяч[аи]?|тыс\.?))?(?![ \u00a0\u202f]*\d|[.,]\d)/u);
-    if(price){const n=Number(price[1].replace(/\s/g,""))*(price[2]?1000:1);if(n>0&&n<=10000000)data.amount=n}
-    const words=v=>String(v).toLocaleLowerCase("ru").replace(/ё/g,"е").replace(/[^a-zа-я0-9]+/g," ").trim();
-    const normalized=" "+words(s)+" ";
-    const aliases={plat:"плат",silver:"силвер",plat_mini:"плат мини",silver_mini:"силвер мини",flash:"флеш",flash_mini:"флеш мини",flash_77:"флеш 77",nano_7:"нано 7"};
-    const candidates=(products||[]).flatMap(p=>[words(p.name),aliases[p.id]].filter(v=>v&&normalized.includes(" "+v+" ")).map(v=>({id:p.id,term:v})));
-    const specific=candidates.filter(x=>!candidates.some(y=>y.id!==x.id&&(" "+y.term+" ").includes(" "+x.term+" ")&&y.term.length>x.term.length));
-    const ids=[...new Set(specific.map(x=>x.id))];if(ids.length===1)data.productId=ids[0];
-  }
-  return {type,data};
-}
-function VoiceDraftModal({products,onClose,onOpen}){
-  const [value,setValue]=useState(""),[listening,setListening]=useState(false),[message,setMessage]=useState("");
-  const active=React.useRef(null);
-  const Speech=window.SpeechRecognition||window.webkitSpeechRecognition;
-  useEffect(()=>()=>{const r=active.current;active.current=null;if(r){r.onresult=r.onend=r.onerror=null;try{r.abort()}catch{}}},[]);
-  function record(){
-    if(active.current){try{active.current.stop()}catch{}return}
-    if(!Speech)return;
-    setMessage("");
-    try{
-      const r=new Speech();active.current=r;r.lang="ru-RU";r.continuous=false;r.interimResults=false;
-      r.onresult=e=>{if(active.current!==r)return;const heard=Array.from(e.results||[]).map(x=>x[0]?.transcript||"").join(" ").trim();if(heard)setValue(old=>(old.trim()?old.trim()+" ":"")+heard)};
-      r.onend=()=>{if(active.current===r){active.current=null;setListening(false)}};
-      r.onerror=()=>{if(active.current===r){active.current=null;setListening(false);setMessage("Не удалось распознать голос. Нажми микрофон на клавиатуре или введи текст.")}};
-      r.start();setListening(true);
-    }catch{active.current=null;setListening(false);setMessage("Микрофон недоступен. Попробуй диктовку с клавиатуры iPhone.")}
-  }
-  function preview(e){
-    e.preventDefault();const draft=voiceDraft(value,products);
-    if(!draft){setMessage("Начни с «Запись» или «Продажа». Удалять и менять существующие записи голосом нельзя.");return}
-    onOpen(draft.type,draft.data);
-  }
-  return <Modal onClose={onClose} title="🎙 Добавить голосом"><form onSubmit={preview} style={{display:"grid",gap:12}}>
-    <div style={{fontSize:13,color:"#bbb"}}>Скажи, например: «Запись, клиент Анна, завтра в 15:30, консультация». Или: «Продажа, сегодня, Flash 77, сумма 26000».</div>
-    {Speech&&<button type="button" onClick={record} style={btnB}>{listening?"Остановить запись":"🎙 Начать диктовку"}</button>}
-    <label htmlFor="voice-command" style={lbl}>Команда. Можно ввести или надиктовать с клавиатуры.</label>
-    <textarea id="voice-command" rows="4" value={value} maxLength={500} onChange={e=>{setValue(e.target.value);setMessage("")}} style={inp}/>
-    <div role="status" style={{fontSize:13,color:"#e5bfff"}}>{message}</div>
-    <button type="submit" disabled={listening||!value.trim()} style={{...btnG,opacity:listening||!value.trim()?0.55:1}}>Открыть черновик</button>
-  </form></Modal>;
 }
 
 // ====== SHARED ======
@@ -908,9 +824,9 @@ function Dashboard({stats,data,maxMo,years,comparison,setYear,plansStatus,onSave
 }
 
 // ====== SALE FORM (new) ======
-function SaleForm({products,stock,selDate,prefill,voice,onClose,onSave}){
-  const [items,setItems]=useState([]);const [cp,setCp]=useState(voice ? prefill?.productId||"" : "");const [cpr,setCpr]=useState(voice && prefill?.amount ? String(prefill.amount) : "");
-  const [phone,setPhone]=useState((prefill&&prefill.phone)||"");const [name,setName]=useState((prefill&&prefill.name)||"");const [date,setDate]=useState(voice ? prefill?.date||"" : selDate);
+function SaleForm({products,stock,selDate,prefill,onClose,onSave}){
+  const [items,setItems]=useState([]);const [cp,setCp]=useState("");const [cpr,setCpr]=useState("");
+  const [phone,setPhone]=useState((prefill&&prefill.phone)||"");const [name,setName]=useState((prefill&&prefill.name)||"");const [date,setDate]=useState(selDate);
   const add=()=>{
     const p=products.find(x=>x.id===cp);if(!p)return;
     const pr=cpr?Number(cpr):p.price;
@@ -924,7 +840,6 @@ function SaleForm({products,stock,selDate,prefill,voice,onClose,onSave}){
   const selProduct = products.find(x=>x.id===cp);
 
   return (<Modal onClose={onClose} title="💰 Новая продажа"><div style={{display:"flex",flexDirection:"column",gap:12}}>
-    {voice&&<div role="status" style={{fontSize:13,color:"#d7b7ff"}}>Голосовой черновик. Проверь дату, товар и цену. Нажми «+» рядом с ценой, чтобы добавить товар.</div>}
     <label style={lbl}>Дата</label><DateInput value={date} onChange={setDate} style={inp}/>
     {items.length>0&&<ItemsList items={items} onRemove={i=>setItems(items.filter((_,j)=>j!==i))} total={total}/>}
     <label style={lbl}>Добавить товар</label>
@@ -943,7 +858,6 @@ function SaleForm({products,stock,selDate,prefill,voice,onClose,onSave}){
         <button onClick={()=>{
           const p=products.find(x=>x.id===cp);
           if(!p)return;
-          if(voice && (!cpr || !Number.isFinite(Number(cpr)) || Number(cpr)<=0)){alert("Проверьте цену товара");return;}
           const qty=stock[p.id]||0;
           const inCart=cartCount[p.id]||0;
           if(qty>0 && inCart>=qty){alert("На складе не хватает: "+p.name);return;}
@@ -954,7 +868,7 @@ function SaleForm({products,stock,selDate,prefill,voice,onClose,onSave}){
     </div>}
     <label style={lbl}>Имя / Фамилия</label><input value={name} onChange={e=>setName(e.target.value)} style={inp}/>
     <label style={lbl}>Телефон</label><PhoneInput value={phone} onChange={setPhone} style={inp}/>
-    <button onClick={()=>{if(voice&&!date)return alert("Выберите дату");if(!items.length)return alert("Добавьте товар");onSave({items,amount:total,phone,name,date})}} style={btnG}>Сохранить · {fmtM(total)}</button>
+    <button onClick={()=>{if(!items.length)return alert("Добавьте товар");onSave({items,amount:total,phone,name,date})}} style={btnG}>Сохранить · {fmtM(total)}</button>
   </div></Modal>);
 }
 
@@ -1856,16 +1770,15 @@ function AppointmentsView({data, save, openModal}) {
     })}
   </div>);
 }
-function AppointmentForm({selDate, selTime, prefill, voice, appointments, onClose, onSave}) {
-  const [phone, setPhone] = useState(voice ? prefill?.phone||"" : "");
-  const [name, setName] = useState(voice ? prefill?.name||"" : "");
-  const [date, setDate] = useState(voice ? prefill?.date||"" : selDate || fmtD(new Date()));
-  const [time, setTime] = useState(voice ? prefill?.time||"" : selTime || "");
-  const [purpose, setPurpose] = useState(voice ? prefill?.purpose||"purchase" : "purchase");
+function AppointmentForm({selDate, selTime, appointments, onClose, onSave}) {
+  const [phone, setPhone] = useState("");
+  const [name, setName] = useState("");
+  const [date, setDate] = useState(selDate || fmtD(new Date()));
+  const [time, setTime] = useState(selTime || "");
+  const [purpose, setPurpose] = useState("purchase");
   const [note, setNote] = useState("");
 
   return (<Modal onClose={onClose} title="📋 Новая запись"><div style={{display:"flex",flexDirection:"column",gap:12}}>
-    {voice&&<div role="status" style={{fontSize:13,color:"#d7b7ff"}}>Голосовой черновик. Проверь клиента, дату, время и цель визита.</div>}
     <label style={lbl}>Что хотят</label>
     <select value={purpose} onChange={e => setPurpose(e.target.value)} style={inp}>
       <option value="purchase">Покупка</option>
@@ -1881,7 +1794,7 @@ function AppointmentForm({selDate, selTime, prefill, voice, appointments, onClos
     <label style={lbl}>Имя / Фамилия</label><input value={name} onChange={e => setName(e.target.value)} style={inp} />
     <label style={lbl}>Телефон</label><PhoneInput value={phone} onChange={setPhone} style={inp} />
     <label style={lbl}>Примечание</label><input value={note} onChange={e => setNote(e.target.value)} style={inp} />
-    <button onClick={() => { if(voice&&!date){alert("Выберите дату");return} if(!time){alert("Выберите время");return} if(voice&&!voiceSlotAvailable(date,time,purpose,appointments)){alert("Это время занято или вне рабочего расписания. Выберите свободный слот.");return} onSave({phone, name, date, time, purpose, note, status: "pending"}); }} style={{...btnG, background:"linear-gradient(135deg,#66ccff,#3399cc)"}}>Сохранить запись</button>
+    <button onClick={() => { if(!time){alert("Выберите время");return} onSave({phone, name, date, time, purpose, note, status: "pending"}); }} style={{...btnG, background:"linear-gradient(135deg,#66ccff,#3399cc)"}}>Сохранить запись</button>
   </div></Modal>);
 }
 
