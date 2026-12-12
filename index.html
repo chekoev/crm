@@ -23,7 +23,7 @@ const RENTAL_PRODUCTS = [
 const DEFAULT_YEAR_PLANS = { 2026: 7000000 };
 const CUTOFF = "2026-03-14"; // kept for reference but not used in calculations anymore
 const PREV_YEARS = { 2025: 5776400, 2024: 4630750, 2023: 3730250 };
-const CRM_VERSION = "v47";
+const CRM_VERSION = "v47.1";
 
 // === ITEM DETECTION ===
 function isAppItem(it) {
@@ -155,9 +155,33 @@ function dashboardStats(data, year, plan) {
     remaining: plan===null ? null : Math.max(0,plan-yearTotal),
     progress: plan===null ? null : yearTotal/plan*100 };
 }
-function yearPlanRef(){
-  // Separate from crm-data so old clients and concurrent edits on other years cannot overwrite plans.
-  return db.ref("crm/annual-plans");
+function crmRecordRef(){
+  return db.ref("crm/crm-data");
+}
+function parseCrmRecord(raw){
+  if(typeof raw !== "string") throw new Error("Нет данных CRM");
+  const record=JSON.parse(raw);
+  if(!record || typeof record!=="object" || Array.isArray(record)) throw new Error("Некорректные данные CRM");
+  return record;
+}
+function crmPlanMap(record){
+  const value=record?.annualPlans;
+  return value && typeof value==="object" && !Array.isArray(value) ? value : {};
+}
+function updatePlanInCrmRecord(raw,year,amount){
+  if(raw===null) return undefined;
+  let record;
+  try { record=parseCrmRecord(raw); } catch { return undefined; }
+  record.annualPlans={...crmPlanMap(record),["y"+year]:amount};
+  return JSON.stringify(record);
+}
+function updateOperationsInCrmRecord(raw,next){
+  let record;
+  try { record=raw===null ? {} : parseCrmRecord(raw); } catch { return undefined; }
+  const merged={...record,...next};
+  delete merged.annualPlans;
+  if(Object.prototype.hasOwnProperty.call(record,"annualPlans")) merged.annualPlans=record.annualPlans;
+  return JSON.stringify(merged);
 }
 
 function formatPhone(raw) {
@@ -397,11 +421,15 @@ function MainApp({ onLogout }){
   const [plansStatus,setPlansStatus]=useState("loading");
   const [planListenVersion,refreshPlanListener]=useState(0);
   useEffect(()=>{
-    const ref=yearPlanRef();
+    const ref=crmRecordRef();
     const receive=snapshot=>{
-      const value=snapshot.val();
-      setAnnualPlans(value && typeof value==="object" && !Array.isArray(value) ? value : {});
-      setPlansStatus("ready");
+      try {
+        const raw=snapshot.val();
+        setAnnualPlans(crmPlanMap(raw===null ? null : parseCrmRecord(raw)));
+        setPlansStatus("ready");
+      } catch {
+        setPlansStatus("error");
+      }
     };
     setPlansStatus("loading");
     ref.on("value",receive,()=>setPlansStatus("error"));
@@ -409,7 +437,13 @@ function MainApp({ onLogout }){
   },[planListenVersion]);
   const persistAnnualPlan=useCallback(async (year, amount)=>{
     if (!Number.isInteger(year) || year<1000 || year>9999 || !validYearPlan(amount)) throw new Error("Некорректный план");
-    await yearPlanRef().child("y"+year).set(amount);
+    const ref=crmRecordRef();
+    const current=await ref.once("value");
+    if(current.val()===null) throw new Error("Нет данных CRM");
+    parseCrmRecord(current.val());
+    const result=await ref.transaction(raw=>updatePlanInCrmRecord(raw,year,amount),undefined,false);
+    if(!result.committed) throw new Error("План не сохранён");
+    setAnnualPlans(crmPlanMap(parseCrmRecord(result.snapshot.val())));
   },[]);
   const [detailDay,setDetailDay]=useState(null);
   const [prodModal,setProdModal]=useState(false);
@@ -417,7 +451,7 @@ function MainApp({ onLogout }){
   // Индикатор синхронизации: "ok" (всё сохранено), "saving" (идёт сохранение), "error" (ошибка/оффлайн)
   const [syncStatus, setSyncStatus] = useState("ok");
 
-  useEffect(()=>{(async()=>{try{const r=await window.storage.get("crm-data");if(r&&r.value){const p=JSON.parse(r.value);setData({...init(),...p,products:p.products||PRODUCTS,rentalProducts:p.rentalProducts||RENTAL_PRODUCTS,stock:p.stock||initStock()})}else{await window.storage.set("crm-data",JSON.stringify(init()))}}catch(e){}setLoading(false)})()},[]);
+  useEffect(()=>{(async()=>{try{const r=await window.storage.get("crm-data");if(r&&r.value){const p=JSON.parse(r.value);setData({...init(),...p,products:p.products||PRODUCTS,rentalProducts:p.rentalProducts||RENTAL_PRODUCTS,stock:p.stock||initStock()})}else{await crmRecordRef().transaction(raw=>raw===null ? JSON.stringify(init()) : undefined,undefined,false)}}catch(e){}setLoading(false)})()},[]);
 
   useEffect(() => {
     if (!window.storage.onValue) return;
@@ -446,9 +480,12 @@ function MainApp({ onLogout }){
     savingRef.current = true;
     setSyncStatus("saving");
     try {
-      await window.storage.set("crm-data", JSON.stringify(nd));
+      const result=await crmRecordRef().transaction(raw=>updateOperationsInCrmRecord(raw,nd),undefined,false);
+      if(!result.committed) throw new Error("Данные CRM не сохранены");
+      try { localStorage.setItem("m15_crm-data",result.snapshot.val()); } catch {}
       setSyncStatus("ok");
     } catch(e) {
+      try { localStorage.setItem("m15_crm-data",JSON.stringify(nd)); } catch {}
       setSyncStatus("error");
     }
     setTimeout(() => { savingRef.current = false; }, 1000);
