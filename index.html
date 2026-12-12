@@ -20,10 +20,10 @@ const RENTAL_PRODUCTS = [
   { id: "r_short_prem", name: "Короткая: Premium", price: 1500 },
 ];
 
-const YEAR_PLAN = 7000000;
+const DEFAULT_YEAR_PLANS = { 2026: 7000000 };
 const CUTOFF = "2026-03-14"; // kept for reference but not used in calculations anymore
 const PREV_YEARS = { 2025: 5776400, 2024: 4630750, 2023: 3730250 };
-const CRM_VERSION = "v46";
+const CRM_VERSION = "v47";
 
 // === ITEM DETECTION ===
 function isAppItem(it) {
@@ -107,6 +107,58 @@ const pad = n => String(n).padStart(2,"0");
 const fmtD = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
 const fmtM = n => n.toLocaleString("ru-RU")+" \u20BD";
 const dim = (y,m) => new Date(y,m+1,0).getDate();
+
+// CRM dates are business calendar dates. Do not convert YYYY-MM-DD through UTC.
+function yearDate(value) {
+  if (typeof value !== "string") return null;
+  const m = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?:$|[T ])/.exec(value);
+  if (!m || Number(m[3]) > dim(Number(m[1]), Number(m[2])-1)) return null;
+  return { year: Number(m[1]), month: Number(m[2])-1 };
+}
+const belongsToYear = (value, year) => yearDate(value)?.year === year;
+const rentalReportDate = r => r.createdDate || r.date;
+const validYearPlan = amount => Number.isSafeInteger(amount) && amount > 0;
+function dashboardYears(data, plans, currentYear) {
+  const years = new Set([currentYear, currentYear + 1, ...Object.keys(DEFAULT_YEAR_PLANS).map(Number), ...Object.keys(PREV_YEARS).map(Number)]);
+  Object.keys(plans).forEach(k => { if (/^y[1-9]\d{3}$/.test(k) && validYearPlan(plans[k])) years.add(Number(k.slice(1))); });
+  [data.sales, data.rentals, data.appBookings || [], data.appointments || []].forEach((rows,i) => rows.forEach(row => {
+    const day = yearDate(i === 1 ? rentalReportDate(row) : row.date);
+    if (day) years.add(day.year);
+  }));
+  return [...years].sort((a,b)=>b-a);
+}
+function annualPlanFor(plans, year) {
+  const value = plans["y"+year];
+  return validYearPlan(value) ? value : DEFAULT_YEAR_PLANS[year] ?? null;
+}
+function dashboardStats(data, year, plan) {
+  const sales = data.sales.filter(x=>belongsToYear(x.date,year));
+  const rentals = data.rentals.filter(x=>belongsToYear(rentalReportDate(x),year));
+  const monthly = Array.from({length:12},()=>({s:0,r:0,t:0}));
+  const categories = {earphones:0,buttons:0,apps:0,rentals:0};
+  sales.forEach(s => {
+    const m=monthly[yearDate(s.date).month], parts=saleCategorize(s);
+    categories.earphones+=parts.earphones;categories.buttons+=parts.buttons;categories.apps+=parts.apps;
+    const amount=parts.earphones+parts.buttons+parts.apps;
+    m.s+=amount;m.t+=amount;
+  });
+  rentals.forEach(r => {
+    const m=monthly[yearDate(rentalReportDate(r)).month], paid=rentalPaid(r);
+    categories.rentals+=paid;m.r+=paid;m.t+=paid;
+  });
+  const detailTotal=monthly.reduce((sum,m)=>sum+m.t,0);
+  const hasArchive=Object.prototype.hasOwnProperty.call(PREV_YEARS,year);
+  // Keep the original reported total for archive years; line items may be incomplete.
+  const archiveOnly=hasArchive && sales.length===0 && rentals.length===0;
+  const yearTotal=hasArchive ? PREV_YEARS[year] : detailTotal;
+  return { year, sales, rentals, monthly, categories, detailTotal, hasArchive, archiveOnly, yearTotal, plan,
+    remaining: plan===null ? null : Math.max(0,plan-yearTotal),
+    progress: plan===null ? null : yearTotal/plan*100 };
+}
+function yearPlanRef(){
+  // Separate from crm-data so old clients and concurrent edits on other years cannot overwrite plans.
+  return db.ref("crm/annual-plans");
+}
 
 function formatPhone(raw) {
   let d = raw.replace(/\D/g,"");
@@ -221,18 +273,21 @@ const APP_PRICE = 15000;
 const APP_COST = 10000;
 
 const SEED_APP_BOOKINGS = [
-  { date: "2025-11-02", phone: "+7(918)838-93-95", name: "", qty: 1, amount: 15000, cost: 10000, note: "", status: "pending" },
-  { date: "2026-01-29", phone: "+7(928)685-17-03", name: "", qty: 2, amount: 30000, cost: 20000, note: "", status: "pending" },
-  { date: "2026-02-07", phone: "+7(988)834-11-25", name: "", qty: 1, amount: 15000, cost: 10000, note: "", status: "pending" },
-  { date: "2026-02-14", phone: "+7(918)828-25-58", name: "", qty: 1, amount: 15000, cost: 10000, note: "", status: "pending" },
-  { date: "2026-02-22", phone: "+7(989)741-59-67", name: "", qty: 1, amount: 15000, cost: 10000, note: "", status: "pending" },
-  { date: "2026-02-26", phone: "+7(918)831-98-65", name: "", qty: 1, amount: 15000, cost: 10000, note: "", status: "pending" },
+  { date: "2025-11-02", phone: "", name: "", qty: 1, amount: 15000, cost: 10000, note: "", status: "pending" },
+  { date: "2026-01-29", phone: "", name: "", qty: 2, amount: 30000, cost: 20000, note: "", status: "pending" },
+  { date: "2026-02-07", phone: "", name: "", qty: 1, amount: 15000, cost: 10000, note: "", status: "pending" },
+  { date: "2026-02-14", phone: "", name: "", qty: 1, amount: 15000, cost: 10000, note: "", status: "pending" },
+  { date: "2026-02-22", phone: "", name: "", qty: 1, amount: 15000, cost: 10000, note: "", status: "pending" },
+  { date: "2026-02-26", phone: "", name: "", qty: 1, amount: 15000, cost: 10000, note: "", status: "pending" },
 ];
 
 const init = () => ({ sales: SEED, rentals: [], appBookings: SEED_APP_BOOKINGS, appointments: [], products: PRODUCTS, rentalProducts: RENTAL_PRODUCTS, stock: initStock() });
 
-function checkCreds(u, p) {
-  return u === "chiko" && p === "Alanchiko!!";
+// Legacy login retained for compatibility; this is not server-side access control.
+async function checkCreds(u, p) {
+  const bytes = new TextEncoder().encode("dc0d99534f0d9d6c61a711c5278f92bb519d783e52e2f170\0" + u + "\0" + p);
+  const result = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(result), x => x.toString(16).padStart(2,"0")).join("") === "44b91ecbcc0ecd2d5ff7d7cc88a6fee6594d014a1b9ef53380b2b3dbac8757d8";
 }
 
 function LoginScreen({ onLogin }) {
@@ -241,8 +296,8 @@ function LoginScreen({ onLogin }) {
   const [error, setError] = useState(false);
   const [showPass, setShowPass] = useState(false);
 
-  const handleLogin = () => {
-    if (checkCreds(user, pass)) {
+  const handleLogin = async () => {
+    if (await checkCreds(user, pass).catch(() => false)) {
       onLogin();
     } else {
       setError(true);
@@ -304,7 +359,7 @@ function LoginScreen({ onLogin }) {
           >Войти</button>
         </div>
       </div>
-      <div style={{ position: "fixed", bottom: 16, left: 0, right: 0, textAlign: "center", fontSize: 11, color: "#333" }}>mikro_15 CRM v46</div>
+      <div style={{ position: "fixed", bottom: 16, left: 0, right: 0, textAlign: "center", fontSize: 11, color: "#333" }}>mikro_15 CRM {CRM_VERSION}</div>
       <style>{`@keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-8px)}75%{transform:translateX(8px)}}`}</style>
     </div>
   );
@@ -335,7 +390,27 @@ function MainApp({ onLogout }){
   const [loading,setLoading]=useState(true);
   const [view,setView]=useState("calendar");
   const [modal,setModal]=useState(null);
-  const [selMonth,setSelMonth]=useState(new Date().getMonth());
+  const currentYear = new Date().getFullYear();
+  const [dashboardYear,setDashboardYear]=useState(()=>new Date().getFullYear());
+  const [calendarDate,setCalendarDate]=useState(()=>new Date());
+  const [annualPlans,setAnnualPlans]=useState({});
+  const [plansStatus,setPlansStatus]=useState("loading");
+  const [planListenVersion,refreshPlanListener]=useState(0);
+  useEffect(()=>{
+    const ref=yearPlanRef();
+    const receive=snapshot=>{
+      const value=snapshot.val();
+      setAnnualPlans(value && typeof value==="object" && !Array.isArray(value) ? value : {});
+      setPlansStatus("ready");
+    };
+    setPlansStatus("loading");
+    ref.on("value",receive,()=>setPlansStatus("error"));
+    return ()=>ref.off("value",receive);
+  },[planListenVersion]);
+  const persistAnnualPlan=useCallback(async (year, amount)=>{
+    if (!Number.isInteger(year) || year<1000 || year>9999 || !validYearPlan(amount)) throw new Error("Некорректный план");
+    await yearPlanRef().child("y"+year).set(amount);
+  },[]);
   const [detailDay,setDetailDay]=useState(null);
   const [prodModal,setProdModal]=useState(false);
   const savingRef = React.useRef(false);
@@ -380,16 +455,11 @@ function MainApp({ onLogout }){
   }, []);
 
 
-  const stats=useMemo(()=>{
-    const mo=Array(12).fill(0).map(()=>({s:0,r:0,t:0,sc:0,rc:0}));let yt=0;
-    data.sales.forEach(s=>{
-      const d=new Date(s.date);if(d.getFullYear()!==2026)return;
-      const rev=saleRevenue(s);
-      mo[d.getMonth()].s+=rev;mo[d.getMonth()].t+=rev;mo[d.getMonth()].sc++;yt+=rev;
-    });
-    data.rentals.forEach(r=>{const d=new Date(r.createdDate||r.date);if(d.getFullYear()===2026){const paid=rentalPaid(r);mo[d.getMonth()].r+=paid;mo[d.getMonth()].t+=paid;mo[d.getMonth()].rc++;yt+=paid}});
-    return {monthly:mo,yearTotal:yt,remaining:YEAR_PLAN-yt,progress:(yt/YEAR_PLAN)*100};
-  },[data]);
+  const years=useMemo(()=>dashboardYears(data,annualPlans,currentYear),[data,annualPlans,currentYear]);
+  const plan=annualPlanFor(annualPlans,dashboardYear);
+  const stats=useMemo(()=>dashboardStats(data,dashboardYear,plan),[data,dashboardYear,plan]);
+  const comparison=useMemo(()=>years.filter(y=>y<dashboardYear).map(y=>dashboardStats(data,y,null))
+    .filter(x=>x.hasArchive || x.sales.length || x.rentals.length),[data,years,dashboardYear]);
 
   const dayData=useMemo(()=>{
     if(!detailDay)return null;
@@ -449,8 +519,8 @@ function MainApp({ onLogout }){
         ))}
       </div>
       <div style={{padding:"16px 16px 0"}}>
-        {view==="dashboard"&&<Dashboard stats={stats} data={data} save={save} maxMo={maxMo} />}
-        {view==="calendar"&&<CalendarView data={data} selMonth={selMonth} setSelMonth={setSelMonth} onDayClick={setDetailDay} onBook={(day)=>{setModal({type:"bookingDate",date:day})}} />}
+        {view==="dashboard"&&<Dashboard stats={stats} data={data} maxMo={maxMo} years={years} comparison={comparison} setYear={setDashboardYear} plansStatus={plansStatus} onSavePlan={persistAnnualPlan} onRetryPlans={()=>refreshPlanListener(v=>v+1)} />}
+        {view==="calendar"&&<CalendarView data={data} calendarDate={calendarDate} setCalendarDate={setCalendarDate} onDayClick={setDetailDay} onBook={(day)=>{setModal({type:"bookingDate",date:day})}} />}
         {detailDay&&<DayDetail day={detailDay} setDay={setDetailDay} dayData={dayData} data={data} save={save} openModal={openModal} onClose={()=>setDetailDay(null)} onAddSale={()=>{setDetailDay(null);openModal("sale")}} onAddRental={()=>{setDetailDay(null);openModal("booking")}} onAddAppointment={()=>{const d=detailDay;setDetailDay(null);openModal("appointmentDate",{date:d})}} />}
         {view==="sales"&&<SalesList data={data} save={save} onEdit={(idx)=>openModal("editSale",{idx})}/>}
         {view==="rentals"&&<RentalsList data={data} save={save} onEdit={(idx)=>openModal("editRental",{idx})}/>}
@@ -531,52 +601,85 @@ function ConfirmModal({msg,onConfirm,onClose,confirmText,confirmColor}){
 }
 
 // ====== DASHBOARD ======
-function Dashboard({stats,data,save,maxMo}){
-  const cats = useMemo(() => {
-    let earphones = 0, rentals = 0, apps = 0, buttons = 0;
-    data.sales.forEach(s => {
-      if (new Date(s.date).getFullYear() !== 2026) return;
-      var c = saleCategorize(s);
-      earphones += c.earphones;
-      buttons += c.buttons;
-      apps += c.apps;
-    });
-    data.rentals.filter(r => new Date(r.createdDate||r.date).getFullYear() === 2026).forEach(r => { rentals += rentalPaid(r); });
-    const total = earphones + rentals + apps + buttons;
-    const pct = v => total > 0 ? ((v / total) * 100).toFixed(1) : "0.0";
-    return { earphones, rentals, apps, buttons, total, pct };
-  }, [data]);
+function AnnualPlanEditor({year,plan,onSave}){
+  const [draft,setDraft]=useState(null);
+  const [saving,setSaving]=useState(false);
+  const [message,setMessage]=useState("");
+  const draftValue=draft ?? (plan===null ? "" : String(plan));
+  const submit=async e=>{
+    e.preventDefault();
+    const normalized=draftValue.replace(/[\s\u00a0\u202f]/g,"");
+    const amount=Number(normalized);
+    if (!/^\d+$/.test(normalized) || !validYearPlan(amount)) {
+      setMessage("Укажи положительную сумму в целых рублях.");return;
+    }
+    setSaving(true);setMessage("");
+    let timeout;
+    try {
+      await Promise.race([onSave(year,amount),new Promise((_,reject)=>{
+        timeout=setTimeout(()=>reject(new Error("timeout")),12000);
+      })]);
+      setDraft(null);setMessage("План сохранён.");
+    } catch {
+      setMessage("Не удалось подтвердить сохранение. Проверь соединение и сумму плана.");
+    } finally { clearTimeout(timeout);setSaving(false); }
+  };
+  return <form onSubmit={submit} style={{marginTop:14}}>
+    <label htmlFor="annual-plan" style={{display:"block",fontSize:12,color:"#aaa",marginBottom:6}}>План на {year} год, ₽</label>
+    <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+      <input id="annual-plan" type="text" inputMode="numeric" autoComplete="off" value={draftValue} onChange={e=>{setDraft(e.target.value);setMessage("")}} placeholder="Сумма в рублях" disabled={saving} style={{flex:"1 1 125px",minWidth:0,background:"#0a0a0f",border:"1px solid #343444",color:"#fff",padding:"9px 10px",borderRadius:8,fontSize:16}} />
+      <button type="submit" disabled={saving} style={{background:"#00ff87",color:"#111",padding:"9px 12px",border:0,borderRadius:8,fontWeight:700,cursor:"pointer"}}>{saving?"Сохранение…":"Сохранить план"}</button>
+    </div>
+    <div role="status" style={{fontSize:12,color:"#aaa",marginTop:message?6:0}}>{message}</div>
+  </form>;
+}
+function Dashboard({stats,data,maxMo,years,comparison,setYear,plansStatus,onSavePlan,onRetryPlans}){
+  const {year,plan,progress,remaining}=stats;
+  const now=new Date();
+  const isCurrentYear=year===now.getFullYear();
+  const cats=stats.categories;
+  const pct=v=>stats.detailTotal>0?((v/stats.detailTotal)*100).toFixed(1):"0.0";
 
   const exportExcel = () => {
     var bom = "\uFEFF";
-    var lines = ["ПРОДАЖИ","Дата;Товары;Сумма;Клиент;Телефон"];
-    data.sales.forEach(s => { lines.push(s.date+";"+(s.items?s.items.map(function(it){return it.name+" "+it.price}).join(", "):"")+";"+s.amount+";"+(s.name||"")+";"+(s.phone||"")); });
+    var lines = ["Год;"+year,"","ПРОДАЖИ","Дата;Товары;Сумма;Клиент;Телефон"];
+    stats.sales.forEach(s => { lines.push(s.date+";"+(s.items?s.items.map(function(it){return it.name+" "+it.price}).join(", "):"")+";"+s.amount+";"+(s.name||"")+";"+(s.phone||"")); });
     lines.push("","АРЕНДЫ","Дата;Модель;Сумма;Долг;Статус;Клиент;Телефон");
-    data.rentals.forEach(r => { lines.push(r.date+";"+(r.productName||"")+";"+r.amount+";"+(r.debt||0)+";"+r.status+";"+(r.lastName||"")+";"+(r.phone||"")); });
+    stats.rentals.forEach(r => { lines.push(rentalReportDate(r)+";"+(r.productName||"")+";"+r.amount+";"+(r.debt||0)+";"+r.status+";"+(r.lastName||"")+";"+(r.phone||"")); });
     lines.push("","БРОНИ ПРИЛОЖЕНИЙ","Дата;Кол-во;Сумма;Статус;Клиент;Телефон");
-    (data.appBookings||[]).forEach(b => { lines.push(b.date+";"+b.qty+";"+b.amount+";"+b.status+";"+(b.name||"")+";"+(b.phone||"")); });
+    (data.appBookings||[]).filter(b=>belongsToYear(b.date,year)).forEach(b => { lines.push(b.date+";"+b.qty+";"+b.amount+";"+b.status+";"+(b.name||"")+";"+(b.phone||"")); });
     lines.push("","ЗАПИСИ","Дата;Время;Цель;Статус;Клиент;Телефон;Примечание");
-    (data.appointments||[]).forEach(a => { lines.push(a.date+";"+(a.time||"")+";"+purposeLabel(a.purpose)+";"+a.status+";"+(a.name||"")+";"+(a.phone||"")+";"+(a.note||"")); });
-    lines.push("","ИТОГО","Выручка;"+stats.yearTotal,"План;"+YEAR_PLAN,"Прогресс;"+stats.progress.toFixed(1)+"%");
+    (data.appointments||[]).filter(a=>belongsToYear(a.date,year)).forEach(a => { lines.push(a.date+";"+(a.time||"")+";"+purposeLabel(a.purpose)+";"+a.status+";"+(a.name||"")+";"+(a.phone||"")+";"+(a.note||"")); });
+    lines.push("","ИТОГО","Выручка;"+stats.yearTotal,"План;"+(plansStatus==="ready"?(plan??"Не задан"):"Не удалось загрузить"),"Прогресс;"+(plansStatus==="ready"&&progress!==null?progress.toFixed(1)+"%":""));
+    if(stats.hasArchive) lines.push("Источник итога;Архивный итог","Операции в CRM;Могут быть неполными");
     var blob = new Blob([bom+lines.join("\n")],{type:"text/csv;charset=utf-8;"});
-    var url=URL.createObjectURL(blob);var a=document.createElement("a");a.href=url;a.download="mikro15_"+fmtD(new Date())+".csv";a.click();URL.revokeObjectURL(url);
+    var url=URL.createObjectURL(blob);var a=document.createElement("a");a.href=url;a.download="mikro15_"+year+".csv";a.click();URL.revokeObjectURL(url);
   };
 
   return (<div>
-    <div style={{display:"flex",justifyContent:"flex-end",marginBottom:12}}>
-      <button onClick={exportExcel} style={{background:"#00ff8718",border:"1px solid #00ff8740",borderRadius:8,color:"#00ff87",padding:"6px 14px",fontSize:12,cursor:"pointer",fontWeight:600}}>📥 Выгрузка</button>
+    <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8,flexWrap:"wrap",marginBottom:12}}>
+      <label htmlFor="dashboard-year" style={{fontSize:14,color:"#aaa"}}>Год отчёта</label>
+      <select id="dashboard-year" value={year} onChange={e=>setYear(Number(e.target.value))} style={{background:"#111118",border:"1px solid #444",color:"#fff",padding:"7px 12px",borderRadius:8,fontSize:16,marginRight:"auto"}}>
+        {years.map(y=><option key={y} value={y}>{y}</option>)}
+      </select>
+      <button onClick={exportExcel} style={{background:"#00ff8718",border:"1px solid #00ff8740",borderRadius:8,color:"#00ff87",padding:"6px 14px",fontSize:12,cursor:"pointer",fontWeight:600}}>📥 Выгрузка за {year}</button>
     </div>
     <div style={{background:"#111118",borderRadius:16,padding:20,border:"1px solid #1a1a2a",marginBottom:16}}>
-      <div style={{display:"flex",justifyContent:"space-between",marginBottom:6}}><span style={{fontSize:13,color:"#888"}}>Годовой план 2026</span><span style={{fontSize:13,color:"#00ff87",fontFamily:"'JetBrains Mono',monospace"}}>{stats.progress.toFixed(1)}%</span></div>
-      <div style={{display:"flex",alignItems:"baseline",gap:8,marginBottom:12}}><span style={{fontSize:28,fontWeight:700,fontFamily:"'JetBrains Mono',monospace",color:"#fff"}}>{fmtM(stats.yearTotal)}</span><span style={{fontSize:14,color:"#555"}}>/ {fmtM(YEAR_PLAN)}</span></div>
-      <div style={{height:8,background:"#1a1a2a",borderRadius:4,overflow:"hidden"}}><div style={{height:"100%",borderRadius:4,width:`${Math.min(stats.progress,100)}%`,background:stats.progress<30?"linear-gradient(90deg,#ff4444,#ff6b6b)":stats.progress<70?"linear-gradient(90deg,#ffaa00,#ffcc00)":"linear-gradient(90deg,#00ff87,#00cc6a)",transition:"width 0.5s"}}/></div>
-      <div style={{marginTop:10,fontSize:13,color:"#888"}}>Осталось: <span style={{color:"#ff6b6b",fontFamily:"'JetBrains Mono',monospace"}}>{fmtM(Math.max(0,stats.remaining))}</span></div>
+      <div style={{display:"flex",justifyContent:"space-between",marginBottom:6}}><span style={{fontSize:13,color:"#888"}}>Годовой план {year}</span><span style={{fontSize:13,color:"#00ff87",fontFamily:"'JetBrains Mono',monospace"}}>{plansStatus==="ready"&&progress!==null?progress.toFixed(1)+"%":""}</span></div>
+      <div style={{display:"flex",alignItems:"baseline",gap:8,marginBottom:12,flexWrap:"wrap"}}><span style={{fontSize:28,fontWeight:700,fontFamily:"'JetBrains Mono',monospace",color:"#fff"}}>{fmtM(stats.yearTotal)}</span><span style={{fontSize:14,color:"#aaa"}}>{plansStatus==="ready"?(plan===null?"План не задан":"/ "+fmtM(plan)):""}</span></div>
+      {plansStatus==="ready"&&progress!==null&&<>
+        <div style={{height:8,background:"#1a1a2a",borderRadius:4,overflow:"hidden"}}><div style={{height:"100%",borderRadius:4,width:`${Math.max(0,Math.min(progress,100))}%`,background:progress<30?"linear-gradient(90deg,#ff4444,#ff6b6b)":progress<70?"linear-gradient(90deg,#ffaa00,#ffcc00)":"linear-gradient(90deg,#00ff87,#00cc6a)",transition:"width 0.5s"}}/></div>
+        <div style={{marginTop:10,fontSize:13,color:"#888"}}>Осталось: <span style={{color:"#ff6b6b",fontFamily:"'JetBrains Mono',monospace"}}>{fmtM(remaining)}</span></div>
+      </>}
+      {stats.hasArchive&&<p style={{fontSize:12,color:"#aaa",marginTop:8}}>Архивный итог за {year} год. Детализация операций в CRM может быть неполной.</p>}
+      {plansStatus==="ready"?<AnnualPlanEditor key={year} year={year} plan={plan} onSave={onSavePlan}/>:
+        <div style={{marginTop:10,fontSize:13,color:"#bbb"}}>{plansStatus==="loading"?"Загрузка годовых планов…":<>Не удалось загрузить планы. <button type="button" onClick={onRetryPlans} style={navBtn}>Повторить</button></>}</div>}
     </div>
 
-    <div style={{background:"#111118",borderRadius:16,padding:20,border:"1px solid #1a1a2a",marginBottom:16}}>
+    {!stats.archiveOnly&&<><div style={{background:"#111118",borderRadius:16,padding:20,border:"1px solid #1a1a2a",marginBottom:16}}>
       <h3 style={{margin:"0 0 16px",fontSize:15,fontWeight:600}}>Доход по месяцам</h3>
       <div style={{display:"flex",alignItems:"flex-end",gap:4,height:160}}>
-        {stats.monthly.map((m,i)=>{const h=m.t>0?(m.t/maxMo)*120:2;const c=i===new Date().getMonth();const pct=stats.yearTotal>0?((m.t/stats.yearTotal)*100).toFixed(0):"0";return (
+        {stats.monthly.map((m,i)=>{const h=m.t>0?(m.t/maxMo)*120:2;const c=isCurrentYear&&i===now.getMonth();const pct=stats.detailTotal>0?((m.t/stats.detailTotal)*100).toFixed(0):"0";return (
           <div key={i} style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:3}}>
             <span style={{fontSize:8,color:"#888",fontFamily:"'JetBrains Mono',monospace"}}>{m.t>0?pct+"%":""}</span>
             <span style={{fontSize:9,color:"#555",fontFamily:"'JetBrains Mono',monospace"}}>{m.t>0?(m.t/1000).toFixed(0)+"к":""}</span>
@@ -598,19 +701,21 @@ function Dashboard({stats,data,save,maxMo}){
         <div key={i} style={{marginBottom:10}}>
           <div style={{display:"flex",justifyContent:"space-between",fontSize:13,marginBottom:4}}>
             <span style={{color:"#aaa"}}>{c.l}</span>
-            <span style={{fontFamily:"'JetBrains Mono',monospace",color:c.c}}>{cats.pct(c.v)}% · {fmtM(c.v)}</span>
+            <span style={{fontFamily:"'JetBrains Mono',monospace",color:c.c}}>{pct(c.v)}% · {fmtM(c.v)}</span>
           </div>
           <div style={{height:6,background:"#1a1a2a",borderRadius:3,overflow:"hidden"}}>
-            <div style={{height:"100%",borderRadius:3,width:`${cats.total>0?(c.v/cats.total)*100:0}%`,background:c.c,transition:"width 0.5s"}}/>
+            <div style={{height:"100%",borderRadius:3,width:`${stats.detailTotal>0?(c.v/stats.detailTotal)*100:0}%`,background:c.c,transition:"width 0.5s"}}/>
           </div>
         </div>
       ))}
     </div>
 
+    </>}
     {/* Year over Year */}
     <div style={{background:"#111118",borderRadius:16,padding:20,border:"1px solid #1a1a2a",marginBottom:16}}>
       <h3 style={{margin:"0 0 14px",fontSize:15,fontWeight:600}}>Сравнение с прошлыми годами</h3>
-      {Object.entries(PREV_YEARS).sort((a,b)=>Number(b[0])-Number(a[0])).map(([yr,total])=>{
+      {!comparison.length&&<p style={{fontSize:13,color:"#aaa"}}>Нет данных за предшествующие годы.</p>}
+      {comparison.map(({year:yr,yearTotal:total})=>{
         const diff = stats.yearTotal - total;
         const pct = total > 0 ? ((stats.yearTotal / total) * 100).toFixed(0) : "—";
         const ahead = diff >= 0;
@@ -621,7 +726,7 @@ function Dashboard({stats,data,save,maxMo}){
               <div style={{fontSize:12,color:"#666"}}>{fmtM(total)}</div>
             </div>
             <div style={{textAlign:"right"}}>
-              <div style={{fontSize:14,fontWeight:700,color:ahead?"#00ff87":"#ff6b6b",fontFamily:"'JetBrains Mono',monospace"}}>{pct}%</div>
+              <div style={{fontSize:14,fontWeight:700,color:ahead?"#00ff87":"#ff6b6b",fontFamily:"'JetBrains Mono',monospace"}}>{pct==="—"?pct:pct+"%"}</div>
               <div style={{fontSize:11,color:ahead?"#00ff87":"#ff6b6b"}}>{ahead?"+":"−"}{fmtM(Math.abs(diff))}</div>
             </div>
           </div>
@@ -629,16 +734,16 @@ function Dashboard({stats,data,save,maxMo}){
       })}
     </div>
 
-    <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginBottom:16}}>
-      {[{l:"Продаж",v:data.sales.length,c:"#00ff87"},{l:"Аренд",v:data.rentals.filter(r=>r.status!=="booking").length,c:"#00aaff"},{l:"Бронь",v:data.rentals.filter(r=>r.status==="booking").length,c:"#ffaa00"},{l:"Этот месяц",v:fmtM(stats.monthly[new Date().getMonth()]?.t||0),c:"#ff6bff"}].map((c,i)=>(
+    {!stats.archiveOnly&&<div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginBottom:16}}>
+      {[{l:"Продаж",v:stats.sales.length,c:"#00ff87"},{l:"Аренд",v:stats.rentals.filter(r=>r.status!=="booking").length,c:"#00aaff"},{l:"Бронь",v:stats.rentals.filter(r=>r.status==="booking").length,c:"#ffaa00"},{l:isCurrentYear?"Этот месяц":"Доход по операциям",v:fmtM(isCurrentYear?(stats.monthly[now.getMonth()]?.t||0):stats.detailTotal),c:"#ff6bff"}].map((c,i)=>(
         <div key={i} style={{background:"#111118",borderRadius:12,padding:"14px 16px",border:"1px solid #1a1a2a"}}><div style={{fontSize:12,color:"#666",marginBottom:4}}>{c.l}</div><div style={{fontSize:20,fontWeight:700,color:c.c,fontFamily:"'JetBrains Mono',monospace"}}>{c.v}</div></div>
       ))}
-    </div>
+    </div>}
 
     {/* Earphone model stats */}
     {(() => {
       const models = {};
-      data.sales.forEach(s => {
+      stats.sales.forEach(s => {
         if (!s.items) return;
         s.items.forEach(it => {
           if (isAppItem(it) || isBtnItem(it) || isCostItem(it)) return;
@@ -1177,8 +1282,8 @@ function ClientsView({clients,data,save}){
 }
 
 // ====== CALENDAR ======
-function CalendarView({data,selMonth,setSelMonth,onDayClick,onBook}){
-  const year=2026,days=dim(year,selMonth);const fd=new Date(year,selMonth,1).getDay();const offset=fd===0?6:fd-1;const today=fmtD(new Date());
+function CalendarView({data,calendarDate,setCalendarDate,onDayClick,onBook}){
+  const year=calendarDate.getFullYear(),selMonth=calendarDate.getMonth(),days=dim(year,selMonth);const fd=new Date(year,selMonth,1).getDay();const offset=fd===0?6:fd-1;const today=fmtD(new Date());
   // Даты ЕГЭ 2026 (июнь)
   const EGE_DATES = {
     "2026-06-01": "История, литература, химия",
@@ -1204,9 +1309,9 @@ function CalendarView({data,selMonth,setSelMonth,onDayClick,onBook}){
   },[data]);
   return (<div>
     <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:16}}>
-      <button onClick={()=>setSelMonth(Math.max(0,selMonth-1))} style={navBtn}>‹</button>
+      <button onClick={()=>setCalendarDate(new Date(year,selMonth-1,1))} style={navBtn}>‹</button>
       <span style={{fontSize:17,fontWeight:700}}>{MR[selMonth]} {year}</span>
-      <button onClick={()=>setSelMonth(Math.min(11,selMonth+1))} style={navBtn}>›</button>
+      <button onClick={()=>setCalendarDate(new Date(year,selMonth+1,1))} style={navBtn}>›</button>
     </div>
     <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:2,marginBottom:4}}>{["Пн","Вт","Ср","Чт","Пт","Сб","Вс"].map(d=><div key={d} style={{textAlign:"center",fontSize:11,color:"#555",padding:4}}>{d}</div>)}</div>
     <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:2}}>
@@ -1224,7 +1329,7 @@ function CalendarView({data,selMonth,setSelMonth,onDayClick,onBook}){
         </button>)})}
     </div>
     {/* Расписание ЕГЭ под календарём */}
-    {selMonth===5&&<div style={{marginTop:20,background:"#0d0d15",borderRadius:12,padding:14,border:"1px solid #8b5cf640"}}>
+    {year===2026&&selMonth===5&&<div style={{marginTop:20,background:"#0d0d15",borderRadius:12,padding:14,border:"1px solid #8b5cf640"}}>
       <div style={{fontSize:13,fontWeight:700,color:"#c4b5fd",marginBottom:10}}>📚 Расписание ЕГЭ — июнь 2026</div>
       <div style={{display:"flex",flexDirection:"column",gap:6}}>
         {Object.keys(EGE_DATES).map(function(k){
